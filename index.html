@@ -1139,13 +1139,40 @@
 
             downloadLink.href = url;
             downloadLink.download =
-                'export.txt';
+                getExportFileName();
 
             downloadLink.click();
 
             setTimeout(function () {
                 URL.revokeObjectURL(url);
             }, 100);
+        }
+
+        function getExportFileName() {
+            const monthMatch =
+                /^(\d{4})-(0[1-9]|1[0-2])$/.exec(
+                    currentMonth
+                );
+
+            if (!currentStore || !monthMatch) {
+                return 'export.txt';
+            }
+
+            const storeName =
+                currentStore.replace(
+                    /[\s<>:"/\\|?*\u0000-\u001F]/g,
+                    ''
+                );
+
+            if (!storeName) {
+                return 'export.txt';
+            }
+
+            const monthName =
+                formatMonthLabel(currentMonth)
+                    .replace(/\s+/g, '');
+
+            return `${storeName}.${monthName}.txt`;
         }
 
         function saveTableData(data) {
