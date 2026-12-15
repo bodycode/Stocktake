@@ -104,6 +104,35 @@
             display: none;
         }
 
+        #importedTableControls {
+            width: 80%;
+            max-width: 800px;
+            margin: 8px auto;
+            color: white;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px 12px;
+            align-items: center;
+        }
+
+        #importedTableControls label {
+            font-size: 14px;
+        }
+
+        #importedTableControls select {
+            width: 100%;
+            padding: 9px;
+            font-size: 16px;
+            box-sizing: border-box;
+        }
+
+        #importStatus {
+            grid-column: 1 / -1;
+            margin: 0;
+            min-height: 1.2em;
+            font-size: 14px;
+        }
+
         input[type="text"],
         input[type="number"] {
             width: 80%;
@@ -302,6 +331,18 @@
         >
     </div>
 
+    <div id="importedTableControls">
+        <label for="storeSelect">Store</label>
+        <label for="monthSelect">Month</label>
+        <select id="storeSelect" disabled>
+            <option value="">Imported stores loading...</option>
+        </select>
+        <select id="monthSelect" disabled>
+            <option value="">Select a store first</option>
+        </select>
+        <p id="importStatus" role="status" aria-live="polite"></p>
+    </div>
+
     <div class="video-wrapper">
         <video id="video"></video>
     </div>
@@ -352,6 +393,7 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.17.0/xlsx.full.min.js">\</script>
     <script src="https://unpkg.com/@zxing/library@latest">\</script>
+    <script src="stocktake-config.js"></script>
 
     <script>
         /*
@@ -359,6 +401,14 @@
          * Defaults to column B if a Barcode heading cannot be found.
          */
         let BARCODE_COL_INDEX = 1;
+        const STOCKTAKE_API_BASE_URL =
+            String(window.STOCKTAKE_API_BASE_URL || '')
+                .replace(/\/+$/, '');
+        let currentTableSource = 'manual';
+        let currentStore = '';
+        let currentMonth = '';
+        let importedTables = [];
+        let tableLoadSequence = 0;
 
         /*
          * Prevent repeated scrolling while the same search result
@@ -369,8 +419,11 @@
 
         document.addEventListener(
             'DOMContentLoaded',
-            function () {
-                loadTableData();
+            async function () {
+                const hasManualTable = loadTableData();
+                await initializeImportedTables(
+                    hasManualTable
+                );
                 setTimeout(debugBarcodes, 1000);
             }
         );
@@ -382,10 +435,12 @@
                 return;
             }
 
+            tableLoadSequence++;
             const reader = new FileReader();
 
             reader.onload = function (readerEvent) {
                 try {
+                    tableLoadSequence++;
                     const data = new Uint8Array(
                         readerEvent.target.result
                     );
@@ -408,7 +463,24 @@
                             }
                         );
 
-                    populateTable(jsonData);
+                    currentTableSource = 'manual';
+                    currentStore = '';
+                    currentMonth = '';
+                    localStorage.removeItem(
+                        'stocktake:selectedStore'
+                    );
+                    localStorage.removeItem(
+                        'stocktake:selectedMonth'
+                    );
+                    document.getElementById(
+                        'storeSelect'
+                    ).value = '';
+                    populateMonthOptions('');
+
+                    populateTable(
+                        jsonData,
+                        'manual'
+                    );
                     saveTableData(jsonData);
 
                     document.getElementById(
@@ -448,7 +520,9 @@
 
             const barcodeKeys =
                 Object.keys(localStorage).filter(
-                    key => key.startsWith('barcode_')
+                    key =>
+                        key.startsWith('barcode_') ||
+                        key.startsWith('stocktake:barcode:')
                 );
 
             console.log(
@@ -488,7 +562,10 @@
 
                     const savedBarcode =
                         localStorage.getItem(
-                            `barcode_${originalIndex}`
+                            getRowStorageKey(
+                                'barcode',
+                                originalIndex
+                            )
                         );
 
                     console.log(
@@ -501,7 +578,9 @@
             );
         }
 
-        function populateTable(data) {
+        function populateTable(data, source = 'manual') {
+            currentTableSource = source;
+
             const headerRow =
                 document.getElementById('headerRow');
 
@@ -519,6 +598,7 @@
             }
 
             let barcodeIndex = -1;
+            let productIndex = -1;
             let theoryIndex = -1;
 
             const headings =
@@ -556,6 +636,10 @@
                         console.log(
                             `Found barcode column at index ${barcodeIndex}`
                         );
+                    }
+
+                    if (cleanHeader === 'product') {
+                        productIndex = index;
                     }
 
                     if (cleanHeader === 'theory') {
@@ -598,14 +682,29 @@
              */
             data.slice(1).forEach(
                 (row, originalRowIndex) => {
-                    /*
-                     * Remove Excel row 2.
-                     */
-                    if (originalRowIndex === 0) {
+                    if (!Array.isArray(row)) {
                         return;
                     }
 
-                    if (!Array.isArray(row)) {
+                    /*
+                     * Manual uploads retain the existing row-2
+                     * behavior. Imported tables skip the Bepoz
+                     * summary row only when its Product is blank.
+                     */
+                    if (
+                        originalRowIndex === 0 &&
+                        (
+                            source === 'manual' ||
+                            (
+                                productIndex !== -1 &&
+                                (
+                                    row[productIndex] === undefined ||
+                                    row[productIndex] === null ||
+                                    String(row[productIndex]).trim() === ''
+                                )
+                            )
+                        )
+                    ) {
                         return;
                     }
 
@@ -691,7 +790,11 @@
                      */
                     const savedInputValue =
                         localStorage.getItem(
-                            `inputValue_${originalRowIndex}`
+                            getRowStorageKey(
+                                'count',
+                                originalRowIndex,
+                                source
+                            )
                         );
 
                     if (savedInputValue !== null) {
@@ -704,7 +807,11 @@
                      */
                     const savedBarcode =
                         localStorage.getItem(
-                            `barcode_${originalRowIndex}`
+                            getRowStorageKey(
+                                'barcode',
+                                originalRowIndex,
+                                source
+                            )
                         );
 
                     if (
@@ -715,6 +822,19 @@
                             savedBarcode;
                     }
 
+                    const countStorageKey =
+                        getRowStorageKey(
+                            'count',
+                            originalRowIndex,
+                            source
+                        );
+                    const barcodeStorageKey =
+                        getRowStorageKey(
+                            'barcode',
+                            originalRowIndex,
+                            source
+                        );
+
                     /*
                      * Save the count whenever it changes.
                      */
@@ -722,7 +842,7 @@
                         'input',
                         function () {
                             localStorage.setItem(
-                                `inputValue_${originalRowIndex}`,
+                                countStorageKey,
                                 input.value
                             );
 
@@ -744,7 +864,7 @@
                                                 barcode;
 
                                             localStorage.setItem(
-                                                `barcode_${originalRowIndex}`,
+                                                barcodeStorageKey,
                                                 barcode
                                             );
                                         }
@@ -1035,6 +1155,31 @@
             );
         }
 
+        function getRowStorageKey(
+            kind,
+            rowIndex,
+            source = currentTableSource
+        ) {
+            if (
+                source === 'imported' &&
+                currentStore &&
+                currentMonth
+            ) {
+                return (
+                    `stocktake:${kind}:` +
+                    `${encodeURIComponent(currentStore)}:` +
+                    `${currentMonth}:${rowIndex}`
+                );
+            }
+
+            const legacyPrefix =
+                kind === 'count'
+                    ? 'inputValue'
+                    : 'barcode';
+
+            return `${legacyPrefix}_${rowIndex}`;
+        }
+
         function loadTableData() {
             const storedData =
                 localStorage.getItem(
@@ -1042,14 +1187,19 @@
                 );
 
             if (!storedData) {
-                return;
+                return false;
             }
 
             try {
                 const tableData =
                     JSON.parse(storedData);
 
-                populateTable(tableData);
+                populateTable(
+                    tableData,
+                    'manual'
+                );
+
+                return true;
             } catch (error) {
                 console.error(
                     'Could not load the stored table:',
@@ -1059,6 +1209,344 @@
                 localStorage.removeItem(
                     'tableData'
                 );
+
+                return false;
+            }
+        }
+
+        function setImportStatus(message, isError = false) {
+            const status =
+                document.getElementById('importStatus');
+
+            status.textContent = message;
+            status.dataset.error =
+                isError ? 'true' : 'false';
+        }
+
+        function addSelectOption(select, value, label) {
+            const option =
+                document.createElement('option');
+
+            option.value = value;
+            option.textContent = label;
+            select.appendChild(option);
+        }
+
+        function populateStoreOptions(stores) {
+            const storeSelect =
+                document.getElementById('storeSelect');
+
+            storeSelect.innerHTML = '';
+            addSelectOption(
+                storeSelect,
+                '',
+                'Select a Store'
+            );
+
+            stores.forEach(store => {
+                addSelectOption(
+                    storeSelect,
+                    store,
+                    store
+                );
+            });
+
+            storeSelect.disabled =
+                stores.length === 0;
+        }
+
+        function populateMonthOptions(store, preferredMonth = '') {
+            const monthSelect =
+                document.getElementById('monthSelect');
+
+            monthSelect.innerHTML = '';
+            addSelectOption(
+                monthSelect,
+                '',
+                'Select a Month'
+            );
+
+            const months = [
+                ...new Set(
+                    importedTables
+                        .filter(table => table.store === store)
+                        .map(table => table.month)
+                )
+            ].sort().reverse();
+
+            months.forEach(month => {
+                addSelectOption(
+                    monthSelect,
+                    month,
+                    formatMonthLabel(month)
+                );
+            });
+
+            const selectedMonth =
+                months.includes(preferredMonth)
+                    ? preferredMonth
+                    : months[0] || '';
+
+            monthSelect.value = selectedMonth;
+            monthSelect.disabled =
+                months.length === 0;
+
+            return selectedMonth;
+        }
+
+        function formatMonthLabel(month) {
+            const [year, monthNumber] =
+                month.split('-').map(Number);
+
+            return new Intl.DateTimeFormat(
+                'en-AU',
+                {
+                    month: 'short',
+                    year: 'numeric',
+                    timeZone: 'UTC'
+                }
+            ).format(
+                new Date(
+                    Date.UTC(year, monthNumber - 1, 1)
+                )
+            );
+        }
+
+        async function initializeImportedTables(hasManualTable) {
+            const storeSelect =
+                document.getElementById('storeSelect');
+            const monthSelect =
+                document.getElementById('monthSelect');
+
+            if (!STOCKTAKE_API_BASE_URL) {
+                storeSelect.disabled = true;
+                monthSelect.disabled = true;
+                setImportStatus(
+                    'Configure the public API URL in stocktake-config.js to load imported tables.'
+                );
+                return;
+            }
+
+            try {
+                const response = await fetch(
+                    `${STOCKTAKE_API_BASE_URL}/api/tables`
+                );
+
+                if (!response.ok) {
+                    throw new Error(
+                        `API returned HTTP ${response.status}.`
+                    );
+                }
+
+                const result = await response.json();
+                if (!Array.isArray(result.tables)) {
+                    throw new Error(
+                        'The API returned an invalid table list.'
+                    );
+                }
+
+                importedTables = result.tables.filter(
+                    table =>
+                        typeof table.store === 'string' &&
+                        typeof table.month === 'string'
+                );
+
+                const stores = [
+                    ...new Set(
+                        importedTables.map(table => table.store)
+                    )
+                ].sort(
+                    (left, right) =>
+                        left.localeCompare(
+                            right,
+                            undefined,
+                            { sensitivity: 'base' }
+                        )
+                );
+
+                populateStoreOptions(stores);
+                storeSelect.addEventListener(
+                    'change',
+                    function () {
+                        tableLoadSequence++;
+                        const month =
+                            populateMonthOptions(
+                                storeSelect.value
+                            );
+
+                        if (month) {
+                            loadSelectedImportedTable();
+                        } else {
+                            setImportStatus(
+                                'Select an imported Store to choose a month.'
+                            );
+                        }
+                    }
+                );
+                monthSelect.addEventListener(
+                    'change',
+                    function () {
+                        if (!monthSelect.value) {
+                            tableLoadSequence++;
+                            return;
+                        }
+                        loadSelectedImportedTable();
+                    }
+                );
+
+                if (stores.length === 0) {
+                    setImportStatus(
+                        'No imported tables are available yet. You can still upload an Excel file.'
+                    );
+                    return;
+                }
+
+                const savedStore =
+                    localStorage.getItem(
+                        'stocktake:selectedStore'
+                    );
+                const savedMonth =
+                    localStorage.getItem(
+                        'stocktake:selectedMonth'
+                    );
+
+                if (stores.includes(savedStore)) {
+                    storeSelect.value = savedStore;
+                    const selectedMonth =
+                        populateMonthOptions(
+                            savedStore,
+                            savedMonth
+                        );
+
+                    if (selectedMonth) {
+                        await loadSelectedImportedTable();
+                        return;
+                    }
+                }
+
+                if (hasManualTable) {
+                    setImportStatus(
+                        'Choose a Store and month to load an imported table.'
+                    );
+                    return;
+                }
+
+                storeSelect.value = stores[0];
+                const firstMonth =
+                    populateMonthOptions(stores[0]);
+
+                if (firstMonth) {
+                    await loadSelectedImportedTable();
+                }
+            } catch (error) {
+                console.error(
+                    'Could not list imported tables:',
+                    error
+                );
+                storeSelect.disabled = true;
+                monthSelect.disabled = true;
+                setImportStatus(
+                    'Could not connect to the import service. Check the API URL and try again.',
+                    true
+                );
+            }
+        }
+
+        async function loadSelectedImportedTable() {
+            const storeSelect =
+                document.getElementById('storeSelect');
+            const monthSelect =
+                document.getElementById('monthSelect');
+            const store = storeSelect.value;
+            const month = monthSelect.value;
+
+            if (!store || !month) {
+                return;
+            }
+
+            const requestSequence =
+                ++tableLoadSequence;
+
+            setImportStatus(
+                `Loading ${store} — ${formatMonthLabel(month)}...`
+            );
+
+            try {
+                const response = await fetch(
+                    `${STOCKTAKE_API_BASE_URL}/api/tables/` +
+                    `${encodeURIComponent(store)}/` +
+                    `${encodeURIComponent(month)}`
+                );
+
+                if (!response.ok) {
+                    throw new Error(
+                        `API returned HTTP ${response.status}.`
+                    );
+                }
+
+                const table = await response.json();
+                if (
+                    table.store !== store ||
+                    table.month !== month ||
+                    !Array.isArray(table.rows)
+                ) {
+                    throw new Error(
+                        'The API returned an invalid table.'
+                    );
+                }
+
+                if (requestSequence !== tableLoadSequence) {
+                    return;
+                }
+
+                currentStore = store;
+                currentMonth = month;
+                currentTableSource = 'imported';
+                localStorage.setItem(
+                    'stocktake:selectedStore',
+                    store
+                );
+                localStorage.setItem(
+                    'stocktake:selectedMonth',
+                    month
+                );
+
+                populateTable(
+                    table.rows,
+                    'imported'
+                );
+                document.getElementById(
+                    'searchInput'
+                ).value = '';
+                lastSearchResultIndex = -1;
+
+                setImportStatus(
+                    `Loaded ${store} — ${formatMonthLabel(month)}. Counts are saved on this device.`
+                );
+            } catch (error) {
+                if (requestSequence !== tableLoadSequence) {
+                    return;
+                }
+
+                console.error(
+                    'Could not load imported table:',
+                    error
+                );
+                setImportStatus(
+                    `Could not load ${store} — ${formatMonthLabel(month)}. The previous table and saved counts were not cleared.`,
+                    true
+                );
+
+                if (currentStore) {
+                    storeSelect.value = currentStore;
+                    populateMonthOptions(
+                        currentStore,
+                        currentMonth
+                    );
+                } else {
+                    storeSelect.value = '';
+                    populateMonthOptions('');
+                }
             }
         }
 
@@ -1338,7 +1826,11 @@
                 return;
             }
 
+            tableLoadSequence++;
             localStorage.clear();
+            currentTableSource = 'manual';
+            currentStore = '';
+            currentMonth = '';
 
             document.getElementById(
                 'headerRow'
@@ -1356,10 +1848,19 @@
                 'fileInput'
             ).value = '';
 
+            document.getElementById(
+                'storeSelect'
+            ).value = '';
+            populateMonthOptions('');
+            setImportStatus(
+                'Local data cleared. Imported tables remain available on the server.'
+            );
+
             lastSearchResultIndex = -1;
 
             alert(
-                'All data has been cleared.'
+                'All local data has been cleared. ' +
+                'Imported tables on the server were not changed.'
             );
 
             window.scrollTo({
